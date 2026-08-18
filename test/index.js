@@ -280,6 +280,146 @@ t.test('opts.ignoreBody', async t => {
   t.equal(res.body, null, 'body omitted')
 })
 
+t.test('authProvider retries authentication failures using forceAuth', async t => {
+  const calls = []
+  const authProvider = async (error, context) => {
+    calls.push({ context, statusCode: error.statusCode })
+    return { token: 'provider-token' }
+  }
+
+  let attempts = 0
+  tnock(t, defaultOpts.registry)
+    .get('/provider')
+    .twice()
+    .reply(function () {
+      attempts++
+      if (attempts === 1) {
+        t.equal(this.req.headers.authorization, undefined)
+        return [401]
+      }
+      t.same(this.req.headers.authorization, ['Bearer provider-token'])
+      return [200, { ok: true }]
+    })
+
+  const response = await fetch.json('/provider', { ...OPTS, authProvider })
+  t.same(response, { ok: true })
+  t.same(calls, [{
+    context: {
+      uri: `${defaultOpts.registry}provider`,
+      registry: defaultOpts.registry,
+      method: 'GET',
+    },
+    statusCode: 401,
+  }])
+})
+
+t.test('authProvider retries only once', async t => {
+  let providerCalls = 0
+  const authProvider = () => {
+    providerCalls++
+    return { token: 'provider-token' }
+  }
+
+  tnock(t, defaultOpts.registry)
+    .get('/provider-rejected')
+    .twice()
+    .reply(401)
+
+  await t.rejects(fetch('/provider-rejected', { ...OPTS, authProvider }), {
+    statusCode: 401,
+  })
+  t.equal(providerCalls, 1)
+})
+
+t.test('authProvider can decline a retry', async t => {
+  let providerCalls = 0
+  const authProvider = error => {
+    providerCalls++
+    t.equal(error.statusCode, 403)
+  }
+
+  tnock(t, defaultOpts.registry)
+    .get('/provider-declined')
+    .reply(403)
+
+  await t.rejects(fetch('/provider-declined', { ...OPTS, authProvider }), {
+    statusCode: 403,
+  })
+  t.equal(providerCalls, 1)
+})
+
+t.test('authProvider does not retry a streaming body', async t => {
+  const body = new Minipass()
+  let providerCalls = 0
+  const authProvider = () => providerCalls++
+
+  tnock(t, defaultOpts.registry)
+    .put('/provider-stream', 'streamed body')
+    .reply(401)
+
+  body.end('streamed body')
+  await t.rejects(fetch('/provider-stream', {
+    ...OPTS,
+    authProvider,
+    body,
+    method: 'PUT',
+  }), { statusCode: 401 })
+  t.equal(providerCalls, 0)
+})
+
+t.test('authProvider is not called when configured auth succeeds', async t => {
+  const legacyKey = '//mock.reg/:_authToken'
+  let providerCalls = 0
+  const authProvider = () => providerCalls++
+
+  tnock(t, defaultOpts.registry)
+    .get('/provider-fallback')
+    .matchHeader('authorization', 'Bearer legacy-token')
+    .reply(200, { ok: true })
+
+  const response = await fetch.json('/provider-fallback', {
+    ...OPTS,
+    authProvider,
+    [legacyKey]: 'legacy-token',
+  })
+  t.same(response, { ok: true })
+  t.equal(providerCalls, 0)
+})
+
+t.test('authProvider preserves credentials during OTP handling', async t => {
+  let providerCalls = 0
+  let attempts = 0
+  const authProvider = () => {
+    providerCalls++
+    return { token: 'provider-token' }
+  }
+
+  tnock(t, defaultOpts.registry)
+    .get('/provider-otp')
+    .thrice()
+    .reply(function () {
+      attempts++
+      if (attempts === 1) {
+        t.equal(this.req.headers.authorization, undefined)
+        return [401]
+      }
+      t.same(this.req.headers.authorization, ['Bearer provider-token'])
+      if (attempts === 2) {
+        return [401, undefined, { 'www-authenticate': 'otp' }]
+      }
+      t.same(this.req.headers['npm-otp'], ['123456'])
+      return [200, { ok: true }]
+    })
+
+  const response = await fetch.json('/provider-otp', {
+    ...OPTS,
+    authProvider,
+    otpPrompt: async () => '123456',
+  })
+  t.same(response, { ok: true })
+  t.equal(providerCalls, 1)
+})
+
 t.test('method configurable', async t => {
   tnock(t, defaultOpts.registry)
     .delete('/hello')

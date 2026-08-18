@@ -210,6 +210,22 @@ It is _not_ the path to a certificate file (and there is no "certfile" option).
 
 See also: [`opts.ca`](#opts-ca) and [`opts.key`](#opts-key)
 
+##### <a name="opts-authProvider"></a> `opts.authProvider`
+
+* Type: Function
+* Default: null
+
+A function called after a request fails with a 401 or 403 response. It receives
+the HTTP error and an object containing the resolved `uri`, `registry`, and
+`method`. To retry the request once, it returns credentials using the same
+format as [`opts.forceAuth`](#opts-forceAuth). Returning no credentials leaves
+the original error unchanged.
+
+Redirects are handled by the underlying fetch implementation. The provider is
+not called for `EOTP` errors, which are handled by
+[`opts.otpPrompt`](#opts-otpPrompt), or for requests with streaming bodies that
+cannot be replayed.
+
 ##### <a name="opts-fetchRetries"></a> `opts.fetchRetries`
 
 * Type: Number
