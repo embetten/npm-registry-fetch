@@ -282,6 +282,7 @@ t.test('opts.ignoreBody', async t => {
 
 t.test('authProvider retries authentication failures using forceAuth', async t => {
   const calls = []
+  const controller = new AbortController()
   const authProvider = async (error, context) => {
     calls.push({ context, statusCode: error.statusCode })
     return { token: 'provider-token' }
@@ -289,7 +290,7 @@ t.test('authProvider retries authentication failures using forceAuth', async t =
 
   let attempts = 0
   tnock(t, defaultOpts.registry)
-    .get('/provider')
+    .post('/provider')
     .twice()
     .reply(function () {
       attempts++
@@ -301,13 +302,21 @@ t.test('authProvider retries authentication failures using forceAuth', async t =
       return [200, { ok: true }]
     })
 
-  const response = await fetch.json('/provider', { ...OPTS, authProvider })
+  const response = await fetch.json('/provider', {
+    ...OPTS,
+    authPermission: 'read-only',
+    authProvider,
+    method: 'POST',
+    signal: controller.signal,
+  })
   t.same(response, { ok: true })
   t.same(calls, [{
     context: {
       uri: `${defaultOpts.registry}provider`,
       registry: defaultOpts.registry,
-      method: 'GET',
+      method: 'POST',
+      permission: 'read-only',
+      signal: controller.signal,
     },
     statusCode: 401,
   }])
@@ -348,23 +357,54 @@ t.test('authProvider can decline a retry', async t => {
   t.equal(providerCalls, 1)
 })
 
-t.test('authProvider does not retry a streaming body', async t => {
+t.test('authProvider pre-acquires credentials for a streaming body', async t => {
   const body = new Minipass()
   let providerCalls = 0
-  const authProvider = () => providerCalls++
+  const authProvider = (error, context) => {
+    providerCalls++
+    t.equal(error, null)
+    t.equal(context.permission, 'read-write')
+    return { token: 'provider-token' }
+  }
 
   tnock(t, defaultOpts.registry)
     .put('/provider-stream', 'streamed body')
-    .reply(401)
+    .matchHeader('authorization', 'Bearer provider-token')
+    .reply(200, { ok: true })
 
   body.end('streamed body')
-  await t.rejects(fetch('/provider-stream', {
+  const response = await fetch.json('/provider-stream', {
+    ...OPTS,
+    authPermission: 'read-write',
+    authProvider,
+    body,
+    method: 'PUT',
+  })
+  t.same(response, { ok: true })
+  t.equal(providerCalls, 1)
+})
+
+t.test('authProvider can decline credentials for a streaming body', async t => {
+  const body = new Minipass()
+  const authProvider = (error, context) => {
+    t.equal(error, null)
+    t.equal(context.method, 'PUT')
+    t.equal(context.permission, 'read-write')
+  }
+
+  tnock(t, defaultOpts.registry)
+    .put('/provider-stream-declined', 'streamed body')
+    .matchHeader('authorization', value => value === undefined)
+    .reply(200, { ok: true })
+
+  body.end('streamed body')
+  const response = await fetch.json('/provider-stream-declined', {
     ...OPTS,
     authProvider,
     body,
     method: 'PUT',
-  }), { statusCode: 401 })
-  t.equal(providerCalls, 0)
+  })
+  t.same(response, { ok: true })
 })
 
 t.test('authProvider is not called when configured auth succeeds', async t => {
